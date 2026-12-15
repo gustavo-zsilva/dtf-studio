@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DTF Auto Sheet</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111318;
+      --panel: #1a1d24;
+      --line: #2a2f3a;
+      --text: #e8eaed;
+      --muted: #9aa3b2;
+      --accent: #5eead4;
+      --danger: #f87171;
+      --btn: #2dd4bf;
+      --btn-text: #042f2e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+      display: grid;
+      gap: 20px;
+    }
+    h1 { margin: 0 0 4px; font-size: 1.5rem; }
+    p.lead { margin: 0; color: var(--muted); }
+    section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    h2 { margin: 0 0 12px; font-size: 1rem; color: var(--muted); font-weight: 600; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+    select, button, input[type="file"] {
+      font: inherit;
+      color: var(--text);
+      background: #12151b;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+    button {
+      cursor: pointer;
+      background: var(--btn);
+      color: var(--btn-text);
+      border: 0;
+      font-weight: 700;
+    }
+    button:disabled { opacity: .55; cursor: wait; }
+    button.ghost {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--line);
+      font-weight: 600;
+    }
+    button.danger { background: #3f1d1d; color: var(--danger); }
+    pre {
+      margin: 14px 0 0;
+      max-height: 280px;
+      overflow: auto;
+      background: #0d0f13;
+      border-radius: 8px;
+      padding: 12px;
+      font: 12px/1.5 ui-monospace, monospace;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+    li {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .preview {
+      width: 100%;
+      max-height: 70vh;
+      object-fit: contain;
+      background:
+        linear-gradient(45deg, #222 25%, transparent 25%) 0 0 / 16px 16px,
+        linear-gradient(45deg, transparent 75%, #222 75%) 8px 8px / 16px 16px,
+        #0d0f13;
+      border-radius: 8px;
+    }
+    .header-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      background: #12151b;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 2px 10px;
+    }
+    .empty { color: var(--muted); margin: 8px 0 0; }
+    .err { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="header-top">
+        <h1>Prancha DTF</h1>
+        <span id="mode-badge" class="badge" hidden>Modo estático</span>
+      </div>
+      <p class="lead" id="lead">Gera a prancha a partir dos pedidos e das estampas extras.</p>
+    </header>
+
+    <section>
+      <h2>Gerar</h2>
+      <div class="row">
+        <label>Formato
+          <select id="formato">
+            <option value="svg">svg</option>
+            <option value="png">png</option>
+          </select>
+        </label>
+        <label>Largura
+          <select id="largura">
+            <option value="57">57 cm</option>
+            <option value="58">58 cm</option>
+            <option value="60">60 cm</option>
+          </select>
+        </label>
+        <button id="gerar">Gerar Prancha DTF</button>
+      </div>
+      <pre id="logs">Pronto para gerar.</pre>
+    </section>
+
+    <section>
+      <h2>Estampas extras</h2>
+      <div class="row">
+        <input id="upload" type="file" accept=".svg,.png,image/svg+xml,image/png" multiple />
+      </div>
+      <ul id="stamps"></ul>
+      <p id="stamps-empty" class="empty">Nenhuma estampa extra.</p>
+    </section>
+
+    <section>
+      <h2>Preview</h2>
+      <div class="row">
+        <button type="button" class="ghost" id="dl-png">Baixar PNG</button>
+        <button type="button" class="ghost" id="dl-svg">Baixar SVG</button>
+      </div>
+      <p id="preview-empty" class="empty">Gere a prancha para ver o PNG.</p>
+      <img id="preview" class="preview" alt="Preview da prancha" hidden />
+    </section>
+  </main>
+  <script>
+    const DPI = 300;
+    const LOCAL_W_CM = 57;
+    const LOCAL_H_CM = 100;
+    const MARGIN_CM = 0.6;
+    const RENDER_DPI = 72;
+
+    const logsEl = document.getElementById('logs');
+    const gerarBtn = document.getElementById('gerar');
+    const stampsEl = document.getElementById('stamps');
+    const stampsEmpty = document.getElementById('stamps-empty');
+    const preview = document.getElementById('preview');
+    const previewEmpty = document.getElementById('preview-empty');
+    const lead = document.getElementById('lead');
+    const modeBadge = document.getElementById('mode-badge');
+    const dlPngBtn = document.getElementById('dl-png');
+    const dlSvgBtn = document.getElementById('dl-svg');
+
+    let remote = false;
+    const localStamps = [];
+    let localPngUrl = null;
+    let localSvgUrl = null;
+
+    function setLogs(text, isError) {
+      logsEl.textContent = text || '';
+      logsEl.classList.toggle('err', Boolean(isError));
+    }
+
+    async function api(url, options) {
+      const res = await fetch(url, options);
+      const data = await res.json().catch(() => ({ ok: false, error: res.statusText }));
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'falha na requisição');
+      return data;
+    }
+
+    function renderStamps(names) {
+      stampsEl.innerHTML = '';
+      stampsEmpty.hidden = names.length > 0;
+      names.forEach((file, i) => {
+        const li = document.createElement('li');
+        li.innerHTML = `<span></span><button type="button" class="danger">Excluir</button>`;
+        li.querySelector('span').textContent = file;
+        li.querySelector('button').onclick = () => removeStamp(file, i);
+        stampsEl.appendChild(li);
+      });
+    }
+
+    async function removeStamp(file, index) {
+      try {
+        if (remote) {
+          const data = await api('/api/extra-stamps?file=' + encodeURIComponent(file), { method: 'DELETE' });
+          renderStamps(data.files);
+          return;
+        }
+        localStamps.splice(index, 1);
+        renderStamps(localStamps.map((s) => s.name));
+      } catch (err) {
+        setLogs(err.message, true);
+      }
+    }
+
+    function refreshPreviewRemote() {
+      const src = '/file/png?t=' + Date.now();
+      const img = new Image();
+      img.onload = () => {
+        preview.src = src;
+        preview.hidden = false;
+        previewEmpty.hidden = true;
+      };
+      img.onerror = () => {
+        preview.hidden = true;
+        previewEmpty.hidden = false;
+      };
+      img.src = src;
+    }
+
+    function showLocalPreview(pngUrl) {
+      if (localPngUrl) URL.revokeObjectURL(localPngUrl);
+      localPngUrl = pngUrl;
+      preview.src = pngUrl;
+      preview.hidden = false;
+      previewEmpty.hidden = true;
+    }
+
+    function downloadBlob(url, name) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+    }
+
+    dlPngBtn.onclick = () => {
+      if (remote) downloadBlob('/file/png', 'bloco_dtf_completo.png');
+      else if (localPngUrl) downloadBlob(localPngUrl, 'bloco_dtf_completo.png');
+    };
+    dlSvgBtn.onclick = () => {
+      if (remote) downloadBlob('/file/svg', 'bloco_dtf_completo.svg');
+      else if (localSvgUrl) downloadBlob(localSvgUrl, 'bloco_dtf_completo.svg');
+    };
+
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function loadImage(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('não foi possível ler a imagem'));
+        img.src = src;
+      });
+    }
+
+    function lengthToCm(value) {
+      const match = String(value).trim().match(/^([0-9]*\.?[0-9]+)\s*(mm|cm|in|px|pt)?$/i);
+      if (!match) return null;
+      const n = parseFloat(match[1]);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      switch ((match[2] || 'px').toLowerCase()) {
+        case 'mm': return n / 10;
+        case 'cm': return n;
+        case 'in': return n * 2.54;
+        case 'pt': return n / 72 * 2.54;
+        case 'px': return n / 96 * 2.54;
+        default: return null;
+      }
+    }
+
+    function svgAttr(tag, name) {
+      const match = tag.match(new RegExp('\\b' + name + '\\s*=\\s*([\'"])(.*?)\\1', 'i'));
+      return match ? match[2] : null;
+    }
+
+    async function readPngDpi(file) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (buf.length < 24 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4E || buf[3] !== 0x47) {
+        return DPI;
+      }
+      const view = new DataView(buf.buffer);
+      let offset = 8;
+      while (offset + 8 <= buf.length) {
+        const length = view.getUint32(offset);
+        const type = String.fromCharCode(buf[offset + 4], buf[offset + 5], buf[offset + 6], buf[offset + 7]);
+        if (type === 'pHYs' && length >= 9 && offset + 17 <= buf.length && buf[offset + 16] === 1) {
+          const ppm = view.getUint32(offset + 8);
+          if (ppm > 0) return ppm * 0.0254;
+        }
+        if (type === 'IEND') break;
+        offset += 12 + length;
+      }
+      return DPI;
+    }
+
+    async function measureStamp(file, dataUrl) {
+      if (file.name.toLowerCase().endsWith('.svg')) {
+        const text = await file.text();
+        const tag = text.match(/<svg\b[^>]*>/i)?.[0];
+        if (!tag) throw new Error('SVG sem elemento raiz');
+        let w = lengthToCm(svgAttr(tag, 'width') || '');
+        let h = lengthToCm(svgAttr(tag, 'height') || '');
+        const viewBox = svgAttr(tag, 'viewBox');
+        if ((!w || !h) && viewBox) {
+          const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+          if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+            if (!w) w = lengthToCm(parts[2] + 'px');
+            if (!h) h = lengthToCm(parts[3] + 'px');
+          }
+        }
+        if (!w || !h) throw new Error('SVG sem largura e altura');
+        return { w, h, dataUrl, img: await loadImage(dataUrl) };
+      }
+      const [img, pngDpi] = await Promise.all([loadImage(dataUrl), readPngDpi(file)]);
+      return {
+        w: img.naturalWidth / pngDpi * 2.54,
+        h: img.naturalHeight / pngDpi * 2.54,
+        dataUrl,
+        img,
+      };
+    }
+
+    function packSideBySide(stamps) {
+      const placed = [];
+      let x = 0, y = 0, rowH = 0;
+      const logs = [];
+      for (const s of stamps) {
+        if (s.w > LOCAL_W_CM || s.h > LOCAL_H_CM) {
+          logs.push('aviso ' + s.name + ' maior que a folha 57×100 cm.');
+          continue;
+        }
+        if (x > 0 && x + s.w > LOCAL_W_CM) {
+          x = 0;
+          y += rowH + MARGIN_CM;
+          rowH = 0;
+        }
+        if (y + s.h > LOCAL_H_CM) {
+          logs.push('aviso sem espaço na folha para ' + s.name + '.');
+          continue;
+        }
+        placed.push({ ...s, x, y });
+        x += s.w + MARGIN_CM;
+        rowH = Math.max(rowH, s.h);
+      }
+      return { placed, logs };
+    }
+
+    function cmToRenderPx(cm) {
+      return cm / 2.54 * RENDER_DPI;
+    }
+
+    async function generateLocal() {
+      if (!localStamps.length) throw new Error('Selecione SVG ou PNG no navegador.');
+      const { placed, logs } = packSideBySide(localStamps);
+      if (!placed.length) throw new Error('Nada coube na folha 57×100 cm.');
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(cmToRenderPx(LOCAL_W_CM));
+      canvas.height = Math.round(cmToRenderPx(LOCAL_H_CM));
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${LOCAL_W_CM * 10}mm" height="${LOCAL_H_CM * 10}mm" viewBox="0 0 ${LOCAL_W_CM * 10} ${LOCAL_H_CM * 10}">\n`;
+      for (const s of placed) {
+        ctx.drawImage(s.img, cmToRenderPx(s.x), cmToRenderPx(s.y), cmToRenderPx(s.w), cmToRenderPx(s.h));
+        svg += `  <image href="${s.dataUrl}" x="${(s.x * 10).toFixed(3)}" y="${(s.y * 10).toFixed(3)}" width="${(s.w * 10).toFixed(3)}" height="${(s.h * 10).toFixed(3)}" />\n`;
+        logs.push('extra ' + s.name + '  ' + s.w.toFixed(1).replace('.', ',') + ' × ' + s.h.toFixed(1).replace('.', ',') + ' cm');
+      }
+      svg += '</svg>';
+
+      const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!pngBlob) throw new Error('Falha ao gerar PNG no navegador.');
+      if (localSvgUrl) URL.revokeObjectURL(localSvgUrl);
+      localSvgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      showLocalPreview(URL.createObjectURL(pngBlob));
+      dlPngBtn.disabled = false;
+      dlSvgBtn.disabled = false;
+
+      logs.push('pronto ' + placed.length + ' estampas lado a lado numa folha 57×100 cm (modo estático).');
+      return logs.join('\n');
+    }
+
+    gerarBtn.onclick = async () => {
+      gerarBtn.disabled = true;
+      setLogs('Gerando…');
+      try {
+        if (remote) {
+          const data = await api('/api/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              formato: document.getElementById('formato').value,
+              larguraCm: Number(document.getElementById('largura').value),
+            }),
+          });
+          setLogs((data.logs || []).join('\n') || 'Concluído.');
+          refreshPreviewRemote();
+        } else {
+          setLogs(await generateLocal());
+        }
+      } catch (err) {
+        setLogs(err.message, true);
+      } finally {
+        gerarBtn.disabled = false;
+      }
+    };
+
+    document.getElementById('upload').onchange = async (ev) => {
+      const files = [...ev.target.files];
+      ev.target.value = '';
+      try {
+        if (remote) {
+          for (const file of files) {
+            await api('/api/extra-stamps', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                filename: file.name,
+                contentBase64: await fileToBase64(file),
+              }),
+            });
+          }
+          renderStamps((await api('/api/extra-stamps')).files);
+          return;
+        }
+        for (const file of files) {
+          const ext = file.name.toLowerCase();
+          if (!ext.endsWith('.png') && !ext.endsWith('.svg')) continue;
+          const dataUrl = await fileToDataUrl(file);
+          const size = await measureStamp(file, dataUrl);
+          localStamps.push({ name: file.name, ...size });
+        }
+        renderStamps(localStamps.map((s) => s.name));
+      } catch (err) {
+        setLogs(err.message, true);
+      }
+    };
+
+    async function boot() {
+      try {
+        const data = await api('/api/extra-stamps');
+        if (!Array.isArray(data.files)) throw new Error('resposta inválida');
+        remote = true;
+        renderStamps(data.files);
+        refreshPreviewRemote();
+      } catch {
+        remote = false;
+        modeBadge.hidden = false;
+        lead.textContent = 'Servidor offline: empacota SVG/PNG no navegador numa folha 57×100 cm.';
+        document.getElementById('largura').disabled = true;
+        dlPngBtn.disabled = true;
+        dlSvgBtn.disabled = true;
+        setLogs('Modo estático (GitHub Pages). Selecione as estampas e gere a prancha aqui.');
+        renderStamps([]);
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

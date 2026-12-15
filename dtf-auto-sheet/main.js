@@ -338,8 +338,23 @@ async function writePng(blocks, canvasWidth, canvasHeight, filePath) {
   }).composite(composites).withMetadata({ density: DPI }).png().toFile(filePath);
 }
 
-async function generateDTFSheet() {
-  const { formato, larguraCm } = await askSheetOptions();
+function normalizeSheetOptions(options) {
+  const formato = String(options.formato || 'svg').trim().toLowerCase();
+  if (!['svg', 'png'].includes(formato)) {
+    throw new Error('formato deve ser svg ou png');
+  }
+  const larguraCm = Number(options.larguraCm ?? METER_WIDTH_CM);
+  if (!WIDTHS_CM.includes(String(larguraCm))) {
+    throw new Error(`largura deve ser ${WIDTHS_CM.join(', ')} cm`);
+  }
+  return { formato, larguraCm };
+}
+
+export async function generateDTFSheet(options) {
+  const { formato, larguraCm } = options
+    ? normalizeSheetOptions(options)
+    : await askSheetOptions();
+  const writeBoth = Boolean(options);
   const canvasWidth = cmToPx(larguraCm);
   const pageHeightPx = cmToPx(PAGE_HEIGHT_CM);
 
@@ -421,11 +436,11 @@ async function generateDTFSheet() {
 
   const pxToMm = (px) => (px / DPI) * 25.4;
   const fitted = blocks.filter(b => b.fit);
-  const arquivo = formato === 'png' ? 'bloco_dtf_completo.png' : 'bloco_dtf_completo.svg';
+  const pngFile = 'bloco_dtf_completo.png';
+  const svgFile = 'bloco_dtf_completo.svg';
+  const arquivo = formato === 'png' ? pngFile : svgFile;
 
-  if (formato === 'png') {
-    await writePng(fitted, canvasWidth, canvasHeight, arquivo);
-  } else {
+  async function writeSvgFile(filePath) {
     const widthMm = pxToMm(canvasWidth);
     const heightMm = pxToMm(canvasHeight);
     let svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${widthMm.toFixed(3)}mm" height="${heightMm.toFixed(3)}mm" viewBox="0 0 ${widthMm.toFixed(3)} ${heightMm.toFixed(3)}">\n`;
@@ -448,7 +463,14 @@ async function generateDTFSheet() {
     }
 
     svgContent += `</svg>`;
-    fs.writeFileSync(arquivo, svgContent);
+    fs.writeFileSync(filePath, svgContent);
+  }
+
+  if (writeBoth || formato === 'png') {
+    await writePng(fitted, canvasWidth, canvasHeight, pngFile);
+  }
+  if (writeBoth || formato === 'svg') {
+    await writeSvgFile(svgFile);
   }
 
   printPrices(fitted);
