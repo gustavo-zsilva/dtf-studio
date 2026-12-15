@@ -162,10 +162,10 @@
   </main>
   <script>
     const DPI = 300;
-    const LOCAL_W_CM = 57;
-    const LOCAL_H_CM = 100;
-    const MARGIN_CM = 0.6;
-    const RENDER_DPI = 72;
+    const MARGIN_PX = 71; // 6mm de espaçamento entre estampas, a 300 DPI
+    const PAGE_HEIGHT_CM = 100;
+    const METER_PRICE = 49.90;
+    const METER_WIDTH_CM = 57;
 
     const logsEl = document.getElementById('logs');
     const gerarBtn = document.getElementById('gerar');
@@ -175,6 +175,8 @@
     const previewEmpty = document.getElementById('preview-empty');
     const lead = document.getElementById('lead');
     const modeBadge = document.getElementById('mode-badge');
+    const formatoEl = document.getElementById('formato');
+    const larguraEl = document.getElementById('largura');
     const dlPngBtn = document.getElementById('dl-png');
     const dlSvgBtn = document.getElementById('dl-svg');
 
@@ -186,6 +188,29 @@
     function setLogs(text, isError) {
       logsEl.textContent = text || '';
       logsEl.classList.toggle('err', Boolean(isError));
+    }
+
+    function formatCm(px) {
+      return (px / DPI * 2.54).toFixed(1).replace('.', ',');
+    }
+
+    function cmToPx(cm) {
+      return Math.round(cm / 2.54 * DPI);
+    }
+
+    function pxToMm(px) {
+      return (px / DPI) * 25.4;
+    }
+
+    function stampReais(wPx, hPx) {
+      const areaCm2 = (wPx / DPI * 2.54) * (hPx / DPI * 2.54);
+      return areaCm2 / (METER_WIDTH_CM * PAGE_HEIGHT_CM) * METER_PRICE;
+    }
+
+    function formatReais(value) {
+      const [inteiro, centavos] = value.toFixed(2).split('.');
+      const milhar = inteiro.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      return `R$ ${milhar},${centavos}`;
     }
 
     async function api(url, options) {
@@ -215,7 +240,7 @@
           return;
         }
         localStamps.splice(index, 1);
-        renderStamps(localStamps.map((s) => s.name));
+        renderStamps(localStamps.map((s) => s.file));
       } catch (err) {
         setLogs(err.message, true);
       }
@@ -287,130 +312,303 @@
       });
     }
 
-    function lengthToCm(value) {
-      const match = String(value).trim().match(/^([0-9]*\.?[0-9]+)\s*(mm|cm|in|px|pt)?$/i);
-      if (!match) return null;
-      const n = parseFloat(match[1]);
-      if (!Number.isFinite(n) || n <= 0) return null;
-      switch ((match[2] || 'px').toLowerCase()) {
-        case 'mm': return n / 10;
-        case 'cm': return n;
-        case 'in': return n * 2.54;
-        case 'pt': return n / 72 * 2.54;
-        case 'px': return n / 96 * 2.54;
-        default: return null;
-      }
-    }
-
     function svgAttr(tag, name) {
       const match = tag.match(new RegExp('\\b' + name + '\\s*=\\s*([\'"])(.*?)\\1', 'i'));
       return match ? match[2] : null;
     }
 
-    async function readPngDpi(file) {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      if (buf.length < 24 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4E || buf[3] !== 0x47) {
-        return DPI;
+    // mm/cm/in são tamanho físico. px (ou sem unidade) é o pixel CSS do Inkscape, 96 por polegada.
+    function lengthToPx(value) {
+      const match = String(value).trim().match(/^([0-9]*\.?[0-9]+)\s*(mm|cm|in|px|pt)?$/i);
+      if (!match) return null;
+      const n = parseFloat(match[1]);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      switch ((match[2] || 'px').toLowerCase()) {
+        case 'mm': return n / 25.4 * DPI;
+        case 'cm': return n / 2.54 * DPI;
+        case 'in': return n * DPI;
+        case 'pt': return n / 72 * DPI;
+        case 'px': return n / 96 * DPI;
+        default: return null;
       }
+    }
+
+    async function readPngSize(file) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const isPng = buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+      if (!isPng) throw new Error(`Arquivo sem tamanho PNG legível: ${file.name}`);
+
       const view = new DataView(buf.buffer);
+      const w = view.getUint32(16);
+      const h = view.getUint32(20);
+      let dpi = DPI;
       let offset = 8;
       while (offset + 8 <= buf.length) {
         const length = view.getUint32(offset);
         const type = String.fromCharCode(buf[offset + 4], buf[offset + 5], buf[offset + 6], buf[offset + 7]);
         if (type === 'pHYs' && length >= 9 && offset + 17 <= buf.length && buf[offset + 16] === 1) {
           const ppm = view.getUint32(offset + 8);
-          if (ppm > 0) return ppm * 0.0254;
+          if (ppm > 0) dpi = ppm * 0.0254;
         }
         if (type === 'IEND') break;
         offset += 12 + length;
       }
-      return DPI;
+
+      const scale = DPI / dpi;
+      return { w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)) };
+    }
+
+    async function readSvgSize(file) {
+      const text = await file.text();
+      const tag = text.match(/<svg\b[^>]*>/i)?.[0];
+      if (!tag) throw new Error('SVG sem elemento raiz');
+
+      let w = lengthToPx(svgAttr(tag, 'width') || '');
+      let h = lengthToPx(svgAttr(tag, 'height') || '');
+      const viewBox = svgAttr(tag, 'viewBox');
+      if ((!w || !h) && viewBox) {
+        const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+          if (!w) w = lengthToPx(`${parts[2]}px`);
+          if (!h) h = lengthToPx(`${parts[3]}px`);
+        }
+      }
+      if (!w || !h) throw new Error('SVG sem largura e altura');
+      return { w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) };
     }
 
     async function measureStamp(file, dataUrl) {
-      if (file.name.toLowerCase().endsWith('.svg')) {
-        const text = await file.text();
-        const tag = text.match(/<svg\b[^>]*>/i)?.[0];
-        if (!tag) throw new Error('SVG sem elemento raiz');
-        let w = lengthToCm(svgAttr(tag, 'width') || '');
-        let h = lengthToCm(svgAttr(tag, 'height') || '');
-        const viewBox = svgAttr(tag, 'viewBox');
-        if ((!w || !h) && viewBox) {
-          const parts = viewBox.trim().split(/[\s,]+/).map(Number);
-          if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-            if (!w) w = lengthToCm(parts[2] + 'px');
-            if (!h) h = lengthToCm(parts[3] + 'px');
+      const ext = file.name.toLowerCase();
+      const size = ext.endsWith('.svg') ? await readSvgSize(file) : await readPngSize(file);
+      const img = await loadImage(dataUrl);
+      return { ow: size.w, oh: size.h, dataUrl, img };
+    }
+
+    // Mesma lógica MaxRects do main.js: gira 90° quando melhora o encaixe e cresce em altura conforme necessário.
+    class Packer {
+      constructor(width, margin) {
+        this.width = width;
+        this.margin = margin;
+        this.free = [{ x: 0, y: 0, w: width + margin, h: Number.MAX_SAFE_INTEGER }];
+      }
+
+      fit(blocks) {
+        for (const block of blocks) {
+          const spot = this.findSpot(block.ow, block.oh);
+          if (!spot) {
+            block.fit = null;
+            continue;
+          }
+          block.rotated = spot.rotated;
+          block.fit = { x: spot.x, y: spot.y };
+          this.place(spot.x, spot.y, spot.w + this.margin, spot.h + this.margin);
+        }
+      }
+
+      findSpot(ow, oh) {
+        let best = null;
+        for (const rotated of [false, true]) {
+          const w = rotated ? oh : ow;
+          const h = rotated ? ow : oh;
+          const pw = w + this.margin;
+          const ph = h + this.margin;
+          for (const rect of this.free) {
+            if (pw > rect.w || ph > rect.h || rect.x + w > this.width) continue;
+            const score = [rect.y, rect.x, ph, rotated ? 1 : 0];
+            if (!best || this.lower(score, best.score)) {
+              best = { score, x: rect.x, y: rect.y, w, h, rotated };
+            }
           }
         }
-        if (!w || !h) throw new Error('SVG sem largura e altura');
-        return { w, h, dataUrl, img: await loadImage(dataUrl) };
+        return best;
       }
-      const [img, pngDpi] = await Promise.all([loadImage(dataUrl), readPngDpi(file)]);
-      return {
-        w: img.naturalWidth / pngDpi * 2.54,
-        h: img.naturalHeight / pngDpi * 2.54,
-        dataUrl,
-        img,
-      };
+
+      lower(a, b) {
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== b[i]) return a[i] < b[i];
+        }
+        return false;
+      }
+
+      place(x, y, w, h) {
+        const next = [];
+        for (const rect of this.free) {
+          if (x >= rect.x + rect.w || x + w <= rect.x || y >= rect.y + rect.h || y + h <= rect.y) {
+            next.push(rect);
+            continue;
+          }
+          if (x > rect.x) next.push({ x: rect.x, y: rect.y, w: x - rect.x, h: rect.h });
+          if (x + w < rect.x + rect.w) next.push({ x: x + w, y: rect.y, w: rect.x + rect.w - (x + w), h: rect.h });
+          if (y > rect.y) next.push({ x: rect.x, y: rect.y, w: rect.w, h: y - rect.y });
+          if (y + h < rect.y + rect.h) next.push({ x: rect.x, y: y + h, w: rect.w, h: rect.y + rect.h - (y + h) });
+        }
+        this.free = this.prune(next);
+      }
+
+      prune(rects) {
+        const kept = [];
+        for (let i = 0; i < rects.length; i++) {
+          const a = rects[i];
+          if (a.w <= 0 || a.h <= 0) continue;
+          let redundant = false;
+          for (let j = 0; j < rects.length; j++) {
+            if (i === j) continue;
+            const b = rects[j];
+            const inside = a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+            if (!inside) continue;
+            const same = a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+            if (!same || j < i) {
+              redundant = true;
+              break;
+            }
+          }
+          if (!redundant) kept.push(a);
+        }
+        return kept;
+      }
     }
 
-    function packSideBySide(stamps) {
-      const placed = [];
-      let x = 0, y = 0, rowH = 0;
-      const logs = [];
-      for (const s of stamps) {
-        if (s.w > LOCAL_W_CM || s.h > LOCAL_H_CM) {
-          logs.push('aviso ' + s.name + ' maior que a folha 57×100 cm.');
-          continue;
-        }
-        if (x > 0 && x + s.w > LOCAL_W_CM) {
-          x = 0;
-          y += rowH + MARGIN_CM;
-          rowH = 0;
-        }
-        if (y + s.h > LOCAL_H_CM) {
-          logs.push('aviso sem espaço na folha para ' + s.name + '.');
-          continue;
-        }
-        placed.push({ ...s, x, y });
-        x += s.w + MARGIN_CM;
-        rowH = Math.max(rowH, s.h);
+    function formatPrices(fitted) {
+      if (fitted.length === 0) return [];
+      const groups = new Map();
+      for (const block of fitted) {
+        const key = `${block.file}\0${block.ow}\0${block.oh}`;
+        const group = groups.get(key) || { file: block.file, ow: block.ow, oh: block.oh, count: 0 };
+        group.count += 1;
+        groups.set(key, group);
       }
-      return { placed, logs };
+
+      const rows = [...groups.values()].sort((a, b) => (b.ow * b.oh) - (a.ow * a.oh));
+      const nameWidth = Math.max(...rows.map((row) => row.file.length));
+      let total = 0;
+      const lines = [
+        '',
+        `Valor aproximado  R$ ${METER_PRICE.toFixed(2)} pelo metro de 100x${METER_WIDTH_CM} cm`,
+      ];
+
+      for (const row of rows) {
+        const each = stampReais(row.ow, row.oh);
+        const subtotal = each * row.count;
+        total += subtotal;
+        const qty = `${String(row.count).padStart(2)}×`;
+        const name = row.file.padEnd(nameWidth);
+        const size = `${formatCm(row.ow)} × ${formatCm(row.oh)} cm`.padEnd(16);
+        const money = row.count > 1
+          ? `${formatReais(subtotal).padStart(10)}   ${formatReais(each)} cada`
+          : formatReais(subtotal).padStart(10);
+        lines.push(`  ${qty}  ${name}  ${size}  ${money}`);
+      }
+
+      const totalLabel = 'total das estampas'.padEnd(nameWidth);
+      lines.push(`       ${totalLabel}  ${' '.repeat(16)}  ${formatReais(total).padStart(10)}`);
+      return lines;
     }
 
-    function cmToRenderPx(cm) {
-      return cm / 2.54 * RENDER_DPI;
+    async function renderPngBlob(fitted, canvasWidth, canvasHeight) {
+      const maxDim = 16000;
+      const maxPixels = 40000000;
+      const preferredScale = Math.min(
+        150 / DPI,
+        maxDim / Math.max(canvasWidth, canvasHeight),
+        Math.sqrt(maxPixels / (canvasWidth * canvasHeight))
+      );
+
+      for (const scale of [preferredScale, Math.min(preferredScale, 72 / DPI)]) {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(canvasWidth * scale));
+        canvas.height = Math.max(1, Math.round(canvasHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        for (const b of fitted) {
+          if (b.rotated) {
+            ctx.save();
+            ctx.translate((b.fit.x + b.oh) * scale, b.fit.y * scale);
+            ctx.rotate(Math.PI / 2);
+            ctx.drawImage(b.img, 0, 0, b.ow * scale, b.oh * scale);
+            ctx.restore();
+          } else {
+            ctx.drawImage(b.img, b.fit.x * scale, b.fit.y * scale, b.ow * scale, b.oh * scale);
+          }
+        }
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        if (blob) return blob;
+      }
+      throw new Error('Falha ao gerar PNG no navegador.');
     }
 
     async function generateLocal() {
-      if (!localStamps.length) throw new Error('Selecione SVG ou PNG no navegador.');
-      const { placed, logs } = packSideBySide(localStamps);
-      if (!placed.length) throw new Error('Nada coube na folha 57×100 cm.');
+      if (!localStamps.length) throw new Error('Nada para imprimir.');
 
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(cmToRenderPx(LOCAL_W_CM));
-      canvas.height = Math.round(cmToRenderPx(LOCAL_H_CM));
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const formato = formatoEl.value === 'png' ? 'png' : 'svg';
+      const larguraCm = Number(larguraEl.value || METER_WIDTH_CM);
+      const canvasWidth = cmToPx(larguraCm);
+      const pageHeightPx = cmToPx(PAGE_HEIGHT_CM);
+      const logs = [];
 
-      let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${LOCAL_W_CM * 10}mm" height="${LOCAL_H_CM * 10}mm" viewBox="0 0 ${LOCAL_W_CM * 10} ${LOCAL_H_CM * 10}">\n`;
-      for (const s of placed) {
-        ctx.drawImage(s.img, cmToRenderPx(s.x), cmToRenderPx(s.y), cmToRenderPx(s.w), cmToRenderPx(s.h));
-        svg += `  <image href="${s.dataUrl}" x="${(s.x * 10).toFixed(3)}" y="${(s.y * 10).toFixed(3)}" width="${(s.w * 10).toFixed(3)}" height="${(s.h * 10).toFixed(3)}" />\n`;
-        logs.push('extra ' + s.name + '  ' + s.w.toFixed(1).replace('.', ',') + ' × ' + s.h.toFixed(1).replace('.', ',') + ' cm');
+      const blocks = localStamps.map((s) => {
+        logs.push(`extra  ${s.file}  ${formatCm(s.ow)} × ${formatCm(s.oh)} cm`);
+        return { ...s, fit: null, rotated: false };
+      });
+
+      // Maiores primeiro; as golas e as sobras entram depois e ocupam a lateral.
+      blocks.sort((a, b) => (b.ow * b.oh) - (a.ow * a.oh));
+
+      const packer = new Packer(canvasWidth, MARGIN_PX);
+      packer.fit(blocks);
+
+      let actualHeight = 0;
+      for (const b of blocks) {
+        if (!b.fit) {
+          logs.push(`aviso  sem espaço na folha para ${b.file}.`);
+          continue;
+        }
+        const placedH = b.rotated ? b.ow : b.oh;
+        const bottom = b.fit.y + placedH;
+        if (bottom > actualHeight) actualHeight = bottom;
       }
-      svg += '</svg>';
 
-      const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!pngBlob) throw new Error('Falha ao gerar PNG no navegador.');
+      const fitted = blocks.filter((b) => b.fit);
+      if (!fitted.length) throw new Error('Nenhuma estampa coube na largura selecionada.');
+
+      const metrosNecessarios = Math.max(1, Math.ceil(actualHeight / pageHeightPx));
+      const canvasHeight = metrosNecessarios * pageHeightPx;
+      if (metrosNecessarios > 1) {
+        logs.push(`aviso  A quantidade exige uma prancha de ${metrosNecessarios} metros (${metrosNecessarios * 100} cm).`);
+      }
+
+      const widthMm = pxToMm(canvasWidth);
+      const heightMm = pxToMm(canvasHeight);
+      let svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${widthMm.toFixed(3)}mm" height="${heightMm.toFixed(3)}mm" viewBox="0 0 ${widthMm.toFixed(3)} ${heightMm.toFixed(3)}">\n`;
+
+      for (const b of fitted) {
+        const xMm = pxToMm(b.fit.x);
+        const yMm = pxToMm(b.fit.y);
+        const owMm = pxToMm(b.ow);
+        const ohMm = pxToMm(b.oh);
+        if (b.rotated) {
+          const transX = (xMm + ohMm).toFixed(3);
+          const transY = yMm.toFixed(3);
+          svgContent += `  <image href="${b.dataUrl}" width="${owMm.toFixed(3)}" height="${ohMm.toFixed(3)}" transform="translate(${transX}, ${transY}) rotate(90)" />\n`;
+        } else {
+          svgContent += `  <image href="${b.dataUrl}" x="${xMm.toFixed(3)}" y="${yMm.toFixed(3)}" width="${owMm.toFixed(3)}" height="${ohMm.toFixed(3)}" />\n`;
+        }
+      }
+      svgContent += '</svg>';
+
+      const pngBlob = await renderPngBlob(fitted, canvasWidth, canvasHeight);
       if (localSvgUrl) URL.revokeObjectURL(localSvgUrl);
-      localSvgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      localSvgUrl = URL.createObjectURL(new Blob([svgContent], { type: 'image/svg+xml' }));
       showLocalPreview(URL.createObjectURL(pngBlob));
       dlPngBtn.disabled = false;
       dlSvgBtn.disabled = false;
 
-      logs.push('pronto ' + placed.length + ' estampas lado a lado numa folha 57×100 cm (modo estático).');
+      logs.push(...formatPrices(fitted));
+      const arquivo = formato === 'png' ? 'bloco_dtf_completo.png' : 'bloco_dtf_completo.svg';
+      const usadoCm = formatCm(actualHeight);
+      logs.push(`pronto ${fitted.length} estampas em ${usadoCm} cm de altura, numa prancha de ${larguraCm}×${metrosNecessarios * PAGE_HEIGHT_CM} cm (${arquivo}).`);
       return logs.join('\n');
     }
 
@@ -423,8 +621,8 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              formato: document.getElementById('formato').value,
-              larguraCm: Number(document.getElementById('largura').value),
+              formato: formatoEl.value,
+              larguraCm: Number(larguraEl.value),
             }),
           });
           setLogs((data.logs || []).join('\n') || 'Concluído.');
@@ -461,10 +659,10 @@
           const ext = file.name.toLowerCase();
           if (!ext.endsWith('.png') && !ext.endsWith('.svg')) continue;
           const dataUrl = await fileToDataUrl(file);
-          const size = await measureStamp(file, dataUrl);
-          localStamps.push({ name: file.name, ...size });
+          const measured = await measureStamp(file, dataUrl);
+          localStamps.push({ file: file.name, ...measured });
         }
-        renderStamps(localStamps.map((s) => s.name));
+        renderStamps(localStamps.map((s) => s.file));
       } catch (err) {
         setLogs(err.message, true);
       }
@@ -480,8 +678,7 @@
       } catch {
         remote = false;
         modeBadge.hidden = false;
-        lead.textContent = 'Servidor offline: empacota SVG/PNG no navegador numa folha 57×100 cm.';
-        document.getElementById('largura').disabled = true;
+        lead.textContent = 'Modo estático (sem servidor Node): gera a prancha no navegador a partir das estampas selecionadas.';
         dlPngBtn.disabled = true;
         dlSvgBtn.disabled = true;
         setLogs('Modo estático (GitHub Pages). Selecione as estampas e gere a prancha aqui.');
