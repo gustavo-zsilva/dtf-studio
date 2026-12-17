@@ -12,6 +12,8 @@
   var $ = function (id) { return document.getElementById(id) }
 
   var fileInput = $('file')
+  var fileSkipInput = $('fileSkip')
+  var importSkipBtn = $('importSkip')
   var drop = $('drop')
   var dropTitle = $('dropTitle')
   var dropMeta = $('dropMeta')
@@ -61,6 +63,7 @@
     mesh: '',
     outline: false,
     smart: false,
+    skipHalftone: false,
     selecting: false,
     showMark: false,
     picking: false,
@@ -123,6 +126,8 @@
       knockColor: hexToRgb($('knockColor').value),
       smart: state.smart,
       mesh: state.mesh,
+      alphaChoke: num('alphaChoke'),
+      hardCut: $('hardCut').checked,
     }
   }
 
@@ -169,6 +174,8 @@
     $('opacityOut').textContent = Math.round(num('opacity')) + '%'
     $('tolOut').textContent = String(Math.round(num('tolerance')))
     $('chokeOut').textContent = state.choke + ' px'
+    var alphaChoke = num('alphaChoke')
+    $('alphaChokeOut').textContent = formatNumber(alphaChoke, alphaChoke % 1 === 0 ? 0 : 1) + ' px'
     tolField.hidden = state.knockout === 'none'
     knockColorField.hidden = state.knockout !== 'color'
     syncMode()
@@ -207,6 +214,11 @@
   }
 
   function updateSpec() {
+    if (state.skipHalftone && state.bitmap) {
+      specEl.innerHTML = '<strong>' + state.bitmap.width.toLocaleString('pt-BR') + ' × ' +
+        state.bitmap.height.toLocaleString('pt-BR') + ' px</strong> · dimensões originais preservadas · só limpeza de borda'
+      return
+    }
     if (state.mode === 'holes') {
       var holes = window.Halftone.textureMetrics(state.texture, num('hole'), num('light') / 100)
       var textureName = state.texture === 'stripes' ? 'listras' : (state.texture === 'grid' ? 'grade' : 'círculos')
@@ -264,6 +276,10 @@
   }
 
   function updateSettingNotes() {
+    if (state.skipHalftone) {
+      state.settingNotes = []
+      return
+    }
     var notes = []
     if (state.mode === 'holes') {
       var texture = window.Halftone.textureMetrics(state.texture, num('hole'), num('light') / 100)
@@ -480,7 +496,7 @@
     canvas.height = heightPx
     var ctx = canvas.getContext('2d', { willReadFrequently: true })
     ctx.clearRect(0, 0, widthPx, heightPx)
-    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingEnabled = widthPx !== bitmap.width || heightPx !== bitmap.height
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(bitmap, 0, 0, widthPx, heightPx)
     return ctx.getImageData(0, 0, widthPx, heightPx)
@@ -516,10 +532,11 @@
     return Math.round(widthCm * 10) / 10
   }
 
-  async function loadBitmap(bitmap, name) {
+  async function loadBitmap(bitmap, name, skipHalftone) {
     if (state.bitmap && state.bitmap.close) state.bitmap.close()
     state.bitmap = bitmap
     state.fileName = name || 'arte'
+    state.skipHalftone = !!skipHalftone
     state.result = null
     state.source = null
     state.mask = null
@@ -533,7 +550,7 @@
     state.resultNotes = []
     dropTitle.textContent = 'Trocar arte'
     dropMeta.textContent = bitmap.width.toLocaleString('pt-BR') + ' × ' + bitmap.height.toLocaleString('pt-BR') + ' px · ' + state.fileName
-    var suggestion = suggestKnockout(bitmap)
+    var suggestion = state.skipHalftone ? 'none' : suggestKnockout(bitmap)
     setKnockout(suggestion, { silent: true })
     var limit = outputSize(bitmap, 100).maxWidthCm
     widthInput.max = String(Math.floor(limit * 10) / 10)
@@ -543,7 +560,7 @@
     await run()
   }
 
-  async function loadFile(file) {
+  async function loadFile(file, skipHalftone) {
     if (!file) return
     if (file.type && file.type.indexOf('image/') !== 0) {
       pushError('Esse arquivo não é uma imagem.')
@@ -551,7 +568,7 @@
     }
     try {
       var bitmap = await decodeFile(file)
-      await loadBitmap(bitmap, file.name)
+      await loadBitmap(bitmap, file.name, !!skipHalftone)
     } catch (error) {
       pushError(error.message || 'Não consegui ler essa imagem.')
     }
@@ -570,42 +587,82 @@
 
   async function run() {
     if (!state.bitmap) return
-    if (!Number.isFinite(num('width')) || num('width') <= 0) return
+    if (!state.skipHalftone && (!Number.isFinite(num('width')) || num('width') <= 0)) return
     var my = ++state.job
     state.busy = true
     viewport.classList.add('is-busy')
     progressEl.hidden = false
-    progressLabel.textContent = state.mode === 'holes'
-      ? 'Aplicando a textura…'
-      : (state.smart ? 'Lendo onde a arte muda…' : 'Montando as bolinhas…')
+    progressLabel.textContent = state.skipHalftone
+      ? 'Limpando borda da arte…'
+      : (state.mode === 'holes'
+        ? 'Aplicando a textura…'
+        : (state.smart ? 'Lendo onde a arte muda…' : 'Montando as bolinhas…'))
     progressBar.style.width = '0%'
     syncButtons()
     state.resultNotes = []
     renderNotices()
 
     try {
-      var size = outputSize(state.bitmap, num('width'))
-      state.dpi = DPI
-      state.widthCm = size.widthCm
-      state.heightCm = size.heightCm
-      if (Math.abs(size.widthCm - num('width')) > 0.05) {
-        widthInput.value = String(Math.round(size.widthCm * 10) / 10)
-        syncLabels()
+      var widthPx
+      var heightPx
+      if (state.skipHalftone) {
+        widthPx = state.bitmap.width
+        heightPx = state.bitmap.height
+        state.dpi = DPI
+        state.widthCm = (widthPx / DPI) * 2.54
+        state.heightCm = (heightPx / DPI) * 2.54
+      } else {
+        var size = outputSize(state.bitmap, num('width'))
+        state.dpi = DPI
+        state.widthCm = size.widthCm
+        state.heightCm = size.heightCm
+        if (Math.abs(size.widthCm - num('width')) > 0.05) {
+          widthInput.value = String(Math.round(size.widthCm * 10) / 10)
+          syncLabels()
+        }
+        widthPx = size.widthPx
+        heightPx = size.heightPx
       }
-      var source = drawSource(state.bitmap, size.widthPx, size.heightPx)
+      var source = drawSource(state.bitmap, widthPx, heightPx)
       if (my !== state.job) return
+      window.Halftone.cleanAlphaHalo(source, num('alphaChoke'), $('hardCut').checked)
       state.source = source
-      var params = readParams()
-      params.dpi = DPI
-      var generate = window.Halftone.createHalftone
-      if (state.mode === 'holes') generate = window.Halftone.createPerforated
-      else if (state.smart) generate = window.Halftone.createSmart
-      var result = await generate(source, params, function () {
-        return my === state.job
-      }, function (done, total) {
-        if (my !== state.job || !total) return
-        progressBar.style.width = Math.min(100, Math.round((done / total) * 100)) + '%'
-      })
+      var result
+      if (state.skipHalftone) {
+        var color = new Uint8ClampedArray(source.data)
+        var underbase = new Uint8ClampedArray(widthPx * heightPx * 4)
+        for (var i = 0; i < color.length; i += 4) {
+          if (color[i + 3] > 0) {
+            underbase[i] = 255
+            underbase[i + 1] = 255
+            underbase[i + 2] = 255
+            underbase[i + 3] = color[i + 3]
+          }
+        }
+        result = {
+          kind: 'clean',
+          color: color,
+          underbase: underbase,
+          marks: [],
+          outline: null,
+          width: widthPx,
+          height: heightPx,
+          dpi: DPI,
+          stats: {},
+        }
+      } else {
+        var params = readParams()
+        params.dpi = DPI
+        var generate = window.Halftone.createHalftone
+        if (state.mode === 'holes') generate = window.Halftone.createPerforated
+        else if (state.smart) generate = window.Halftone.createSmart
+        result = await generate(source, params, function () {
+          return my === state.job
+        }, function (done, total) {
+          if (my !== state.job || !total) return
+          progressBar.style.width = Math.min(100, Math.round((done / total) * 100)) + '%'
+        })
+      }
       if (!result || my !== state.job) return
       state.result = result
       state.baseColor = new Uint8ClampedArray(result.color)
@@ -640,7 +697,7 @@
     var clear = 0
     for (var i = 0; i < spots.length; i++) {
       var offset = (spots[i][1] * width + spots[i][0]) * 4
-      if (data[offset + 3] < cutoff) clear++
+      if (data[offset + 3] === 0 || data[offset + 3] < cutoff) clear++
     }
     return clear >= 4
   }
@@ -653,7 +710,7 @@
         text: 'O fundo desta arte é transparente. O pincel e a varinha só pegam a tinta do desenho — o vazio em volta não muda.',
       })
     }
-    if (result.kind === 'holes') return notes
+    if (result.kind === 'holes' || result.kind === 'clean') return notes
     var considered = result.stats.printed + result.stats.dropped
     if (considered > 0 && result.stats.dropped / considered > 0.15) {
       notes.push({
@@ -769,6 +826,7 @@
   function exportStem(kind) {
     if (kind === 'holes') return '-furos'
     if (kind === 'smart') return '-transicao'
+    if (kind === 'clean') return '-borda-limpa'
     return '-halftone'
   }
 
@@ -836,7 +894,7 @@
 
   function exportSvg() {
     withExport('Gerando SVG…', async function () {
-      if (state.maskCount > 0 || state.result.kind === 'holes' || state.result.kind === 'smart') {
+      if (state.maskCount > 0 || state.result.kind === 'holes' || state.result.kind === 'smart' || state.result.kind === 'clean') {
         var colorPng = await encodePng(state.result.color, state.result.width, state.result.height, DPI)
         var underPng = await encodePng(state.result.underbase, state.result.width, state.result.height, DPI)
         saveBlob(window.HalftoneVector.buildRasterSvg(state.result, colorPng, underPng), baseName() + exportStem(state.result.kind) + '.svg')
@@ -848,7 +906,7 @@
 
   function exportPdf() {
     withExport('Gerando PDF…', async function () {
-      if (state.maskCount > 0 || state.result.kind === 'holes' || state.result.kind === 'smart') {
+      if (state.maskCount > 0 || state.result.kind === 'holes' || state.result.kind === 'smart' || state.result.kind === 'clean') {
         saveBlob(await window.HalftoneVector.buildRasterPdf(state.result), baseName() + exportStem(state.result.kind) + '.pdf')
         return
       }
@@ -890,13 +948,21 @@
     ctx.stroke()
     var blob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png') })
     var bitmap = await createImageBitmap(blob)
-    await loadBitmap(bitmap, 'exemplo.png')
+    await loadBitmap(bitmap, 'exemplo.png', false)
   }
 
   fileInput.addEventListener('change', function () {
     var file = fileInput.files && fileInput.files[0]
-    if (file) loadFile(file)
+    if (file) loadFile(file, false)
     fileInput.value = ''
+  })
+  importSkipBtn.addEventListener('click', function () {
+    fileSkipInput.click()
+  })
+  fileSkipInput.addEventListener('change', function () {
+    var file = fileSkipInput.files && fileSkipInput.files[0]
+    if (file) loadFile(file, true)
+    fileSkipInput.value = ''
   })
 
   ;['dragenter', 'dragover'].forEach(function (type) {
@@ -917,20 +983,20 @@
     event.preventDefault()
     drop.classList.remove('is-over')
     var file = event.dataTransfer.files && event.dataTransfer.files[0]
-    if (file) loadFile(file)
+    if (file) loadFile(file, false)
   })
   window.addEventListener('paste', function (event) {
     var items = event.clipboardData && event.clipboardData.files
     if (!items) return
     for (var i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image/') === 0) {
-        loadFile(items[i])
+        loadFile(items[i], false)
         break
       }
     }
   })
 
-  ;['dot', 'gap', 'min', 'tone', 'impact', 'angle', 'contrast', 'opacity', 'tolerance'].forEach(function (id) {
+  ;['dot', 'gap', 'min', 'tone', 'impact', 'angle', 'contrast', 'opacity', 'tolerance', 'alphaChoke'].forEach(function (id) {
     $(id).addEventListener('input', function () {
       if (id === 'dot' || id === 'gap' || id === 'min' || id === 'tone' || id === 'impact' || id === 'angle' || id === 'contrast') {
         clearPreset()
@@ -938,6 +1004,10 @@
       syncLabels()
       schedule()
     })
+  })
+  $('hardCut').addEventListener('change', function () {
+    syncLabels()
+    schedule()
   })
 
   widthInput.addEventListener('input', function () {
@@ -1112,7 +1182,7 @@
     var offset = (y * source.width + x) * 4
     var data = source.data
     var alphaCutoff = Math.round((num('opacity') / 100) * 255)
-    if (data[offset + 3] < alphaCutoff) return null
+    if (data[offset + 3] === 0 || data[offset + 3] < alphaCutoff) return null
     var red = data[offset]
     var green = data[offset + 1]
     var blue = data[offset + 2]
@@ -1506,7 +1576,7 @@
     }
     var offset = (y * source.width + x) * 4
     var alphaCutoff = Math.round((num('opacity') / 100) * 255)
-    if (source.data[offset + 3] < alphaCutoff) {
+    if (source.data[offset + 3] === 0 || source.data[offset + 3] < alphaCutoff) {
       return 'Esse ponto é fundo transparente, não tem tinta. O pincel e a varinha só pegam o desenho.'
     }
     return 'Essa cor foi removida da arte, então não há tinta nesse ponto.'

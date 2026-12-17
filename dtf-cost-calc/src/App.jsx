@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
-import { Calculator, Settings, Moon, Sun, Save, Copy, Trash2, Upload, Download, Plus, RotateCcw, X } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { Calculator, Settings, Moon, Sun, Save, Copy, Trash2, Upload, Download, Plus, RotateCcw, X, ClipboardCheck } from "lucide-react";
+import AttendanceGuide from "./AttendanceGuide.jsx";
 
 const DEFAULTS = {
   models: [{ id: "bl", name: "Baby Look / Básica Premium", price: 39.9 }, { id: "ov", name: "Oversized Premium", price: 42.9 }],
@@ -135,6 +136,8 @@ export default function App() {
   const f = norm(raw);
   const [hist, setHist] = useStored("dtf-hist", []);
   const [dark, setDark] = useStored("dtf-dark", false);
+  const [tab, setTab] = useStored("dtf-tab", "calc");
+  const [pendingDraft, setPendingDraft] = useState(null);
   const [open, setOpen] = useState(false);
   const [msg, setMsg] = useState("");
   const [ask, setAsk] = useState(null);
@@ -160,13 +163,30 @@ export default function App() {
       lines: c.items.map((i) => ({ name: i.name, model: i.modelName, qty: i.q, front: front(i), back: back(i), price: closed || i.price })) };
   };
   const save = () => { setHist((h) => [snapshot(), ...h]); setMsg("Orçamento salvo no histórico"); };
+  const copyText = useCallback(async (t, successMsg = "Copiado!") => {
+    try { await navigator.clipboard.writeText(t); setMsg(successMsg); }
+    catch { const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select(); const ok = document.execCommand("copy"); a.remove(); setMsg(ok ? successMsg : "Não foi possível copiar"); }
+  }, []);
   const copy = async (h) => {
     const lines = h.lines || [{ name: "Camiseta", model: h.model, qty: h.qty, front: h.front, back: h.back, price: h.price }];
     const t = [`*${h.name}*`, `Modalidade: ${h.mode || "Completo"}`, "",
       ...lines.map((l) => `• ${l.name}: ${l.qty} un. x ${brl(l.price)}\n  ${h.mode === MODES.stamp ? "" : l.model + " | "}Frente ${l.front} cm | Costas ${l.back} cm`), "",
       `Total de peças: ${h.qty}`, ...(h.uniform === false ? [] : [`Valor unitário: ${brl(h.price)}`]), `*Total: ${brl(h.sale ?? h.price * h.qty)}*`].join("\n");
-    try { await navigator.clipboard.writeText(t); setMsg("Resumo copiado"); }
-    catch { const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select(); const ok = document.execCommand("copy"); a.remove(); setMsg(ok ? "Resumo copiado" : "Não foi possível copiar"); }
+    await copyText(t, "Resumo copiado");
+  };
+  const createChecklistFromBudget = (h) => {
+    const isStamp = h.mode === MODES.stamp;
+    const inferredType = isStamp ? "stamp" : Number(h.qty) >= 5 ? "lote" : "individual";
+    const budgetSummary = `Orçamento (${h.date}): ${h.qty} un. · Venda ${brl(h.sale ?? h.price * h.qty)} · Lucro est. ${brl(profitOf(h))}`;
+    setPendingDraft({
+      clientName: h.name && h.name !== "Sem nome" ? h.name : "",
+      type: inferredType,
+      qty: h.qty ? String(h.qty) : "",
+      notes: budgetSummary,
+      budgetNote: budgetSummary,
+    });
+    setTab("guide");
+    window.scrollTo({ top: 0 });
   };
   const csv = async () => {
     const num = (v) => v.toFixed(2).replace(".", ",");
@@ -198,7 +218,40 @@ export default function App() {
           <button className={btn} onClick={() => setOpen(true)}><Settings size={16} />Base de dados</button>
           <button className={btn} aria-label="Alternar tema" onClick={() => setDark(!dark)}>{dark ? <Sun size={16} /> : <Moon size={16} />}</button>
         </div>
+        <nav aria-label="Navegação principal" className="bg-slate-900/50 border-t border-slate-700">
+          <div className="mx-auto max-w-6xl px-4 py-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setTab("calc")}
+              aria-current={tab === "calc" ? "page" : undefined}
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-semibold transition-colors ${
+                tab === "calc" ? "bg-white text-slate-900" : "text-slate-200 hover:bg-slate-700/70"
+              }`}
+            >
+              <Calculator size={16} /> Calculadora
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("guide")}
+              aria-current={tab === "guide" ? "page" : undefined}
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-semibold transition-colors ${
+                tab === "guide" ? "bg-white text-slate-900" : "text-slate-200 hover:bg-slate-700/70"
+              }`}
+            >
+              <ClipboardCheck size={16} /> Guia de Atendimento
+            </button>
+          </div>
+        </nav>
       </header>
+      {tab === "guide" ? (
+        <AttendanceGuide
+          hist={hist}
+          pendingDraft={pendingDraft}
+          onClearDraft={() => setPendingDraft(null)}
+          copyText={copyText}
+          onToast={setMsg}
+        />
+      ) : (
       <main className="mx-auto max-w-6xl p-4 grid gap-4 lg:grid-cols-5">
         <section className={card + " lg:col-span-2 space-y-4 self-start"}>
           <H>Pedido</H>
@@ -294,6 +347,7 @@ export default function App() {
                   <td className={td}><span className={pill(profitOf(h))}>{brl(profitOf(h))}</span></td>
                   <td className={td}><div className="flex gap-1 justify-end">
                     <button className={btn} title="Carregar" aria-label="Carregar" onClick={() => { setRaw(norm(h.form)); setSel(0); window.scrollTo({ top: 0 }); setMsg("Cálculo carregado com os preços atuais da base"); }}><Upload size={15} /></button>
+                    <button className={btn} title="Criar checklist de atendimento" aria-label="Criar checklist de atendimento" onClick={() => createChecklistFromBudget(h)}><ClipboardCheck size={15} /></button>
                     <button className={btn} title="Copiar resumo" aria-label="Copiar resumo" onClick={() => copy(h)}><Copy size={15} /></button>
                     <button className={btn + " text-red-600"} title="Excluir" aria-label="Excluir" onClick={confirm(h.id, () => setHist((s) => s.filter((x) => x.id !== h.id)))}><Trash2 size={15} />{ask === h.id && "Confirmar"}</button>
                   </div></td>
@@ -307,6 +361,7 @@ export default function App() {
           </div>
         </section>
       </main>
+      )}
 
       {open && (
         <div className="fixed inset-0 z-20 bg-black/50 flex justify-end" onClick={() => setOpen(false)}>

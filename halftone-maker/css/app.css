@@ -183,6 +183,7 @@ main {
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
 }
@@ -207,6 +208,23 @@ main {
   padding: 0;
   border: 1px solid #4e4840;
   background: transparent;
+}
+
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.check-line input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #e4572e;
+  cursor: pointer;
 }
 
 .presets {

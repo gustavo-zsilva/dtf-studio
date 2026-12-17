@@ -107,9 +107,164 @@
     return false
   }
 
+  const DEFRINGE_OFFSETS = [
+    [0, -1], [-1, 0], [1, 0], [0, 1],
+    [-1, -1], [1, -1], [-1, 1], [1, 1],
+    [0, -2], [-2, 0], [2, 0], [0, 2],
+  ]
+
+  function erodeAlphaDisk(alphaSrc, width, height, radius) {
+    const len = width * height
+    if (radius <= 0) return alphaSrc
+    const horiz = new Uint8Array(len)
+    for (let y = 0; y < height; y++) {
+      const row = y * width
+      for (let x = 0; x < width; x++) {
+        let min = 255
+        for (let dx = -radius; dx <= radius; dx++) {
+          const sx = x + dx < 0 ? 0 : (x + dx >= width ? width - 1 : x + dx)
+          const v = alphaSrc[row + sx]
+          if (v < min) {
+            min = v
+            if (min === 0) break
+          }
+        }
+        horiz[row + x] = min
+      }
+    }
+    const sqMin = new Uint8Array(len)
+    for (let y = 0; y < height; y++) {
+      const row = y * width
+      for (let x = 0; x < width; x++) {
+        let min = 255
+        for (let dy = -radius; dy <= radius; dy++) {
+          const sy = y + dy < 0 ? 0 : (y + dy >= height ? height - 1 : y + dy)
+          const v = horiz[sy * width + x]
+          if (v < min) {
+            min = v
+            if (min === 0) break
+          }
+        }
+        sqMin[row + x] = min
+      }
+    }
+    const offsets = []
+    const r2 = radius * radius
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if ((dx !== 0 || dy !== 0) && dx * dx + dy * dy <= r2) {
+          offsets.push([dx, dy])
+        }
+      }
+    }
+    const out = new Uint8Array(len)
+    for (let y = 0; y < height; y++) {
+      const row = y * width
+      for (let x = 0; x < width; x++) {
+        const i = row + x
+        const center = alphaSrc[i]
+        if (center === 0) {
+          out[i] = 0
+          continue
+        }
+        if (sqMin[i] === 255) {
+          out[i] = 255
+          continue
+        }
+        let min = center
+        for (let k = 0; k < offsets.length; k++) {
+          const nx = x + offsets[k][0]
+          const ny = y + offsets[k][1]
+          const sx = nx < 0 ? 0 : (nx >= width ? width - 1 : nx)
+          const sy = ny < 0 ? 0 : (ny >= height ? height - 1 : ny)
+          const v = alphaSrc[sy * width + sx]
+          if (v < min) {
+            min = v
+            if (min === 0) break
+          }
+        }
+        out[i] = min
+      }
+    }
+    return out
+  }
+
+  function cleanAlphaHalo(imageData, chokePx = 1, hardCut = true) {
+    if (!imageData || !imageData.data || !imageData.width || !imageData.height) return imageData
+    const width = imageData.width
+    const height = imageData.height
+    const data = imageData.data
+    const len = width * height
+    const orig = new Uint8ClampedArray(data)
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4
+        const a = orig[idx + 3]
+        if (a === 0 || a === 255) continue
+        for (let k = 0; k < DEFRINGE_OFFSETS.length; k++) {
+          const nx = x + DEFRINGE_OFFSETS[k][0]
+          const ny = y + DEFRINGE_OFFSETS[k][1]
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue
+          const nIdx = (ny * width + nx) * 4
+          if (orig[nIdx + 3] === 255) {
+            data[idx] = orig[nIdx]
+            data[idx + 1] = orig[nIdx + 1]
+            data[idx + 2] = orig[nIdx + 2]
+            break
+          }
+        }
+      }
+    }
+
+    const radius = Math.max(0, Number(chokePx) || 0)
+    let erodedAlpha = null
+    if (radius > 0) {
+      const alphaSrc = new Uint8Array(len)
+      for (let i = 0, p = 3; i < len; i++, p += 4) alphaSrc[i] = orig[p]
+      const rFloor = Math.floor(radius)
+      const rCeil = Math.ceil(radius)
+      const frac = radius - rFloor
+      if (frac === 0) {
+        erodedAlpha = erodeAlphaDisk(alphaSrc, width, height, rFloor)
+      } else {
+        const a0 = rFloor === 0 ? alphaSrc : erodeAlphaDisk(alphaSrc, width, height, rFloor)
+        const a1 = erodeAlphaDisk(alphaSrc, width, height, rCeil)
+        erodedAlpha = new Uint8Array(len)
+        for (let i = 0; i < len; i++) {
+          erodedAlpha[i] = Math.round(a0[i] + (a1[i] - a0[i]) * frac)
+        }
+      }
+    }
+
+    for (let i = 0; i < len; i++) {
+      const offset = i * 4
+      let a = erodedAlpha ? erodedAlpha[i] : orig[offset + 3]
+      if (hardCut) a = a >= 220 ? 255 : 0
+      data[offset + 3] = a
+      if (a === 0) {
+        data[offset] = 0
+        data[offset + 1] = 0
+        data[offset + 2] = 0
+      }
+    }
+    return imageData
+  }
+
+  function applyAlphaMask(target, src, pixelCount) {
+    for (let i = 0, offset = 0; i < pixelCount; i++, offset += 4) {
+      const maskAlpha = src[offset + 3]
+      if (maskAlpha === 0 || target[offset + 3] === 0) {
+        clearPixel(target, offset)
+      } else if (maskAlpha < 255) {
+        target[offset + 3] = Math.round((target[offset + 3] * maskAlpha) / 255)
+      }
+    }
+  }
+
   function isSampleInk(src, index, alphaCutoff, knockout, tolerance, target) {
     const alpha = src[index + 3]
-    if (alpha < alphaCutoff) return false
+    if (alpha === 0 || alpha < alphaCutoff) return false
     return !isKnockedColor(src[index], src[index + 1], src[index + 2], knockout, tolerance, target)
   }
 
@@ -479,7 +634,7 @@
     for (let y = 0; y < height; y += 2) {
       for (let x = 0; x < width; x += 2) {
         const idx = (y * width + x) * 4
-        if (src[idx + 3] < cutoff) continue
+        if (src[idx + 3] === 0 || src[idx + 3] < cutoff) continue
         if (isKnockedColor(src[idx], src[idx + 1], src[idx + 2], knockout, tolerance, targetColor)) continue
         const tone = clamp8(0.299 * src[idx] + 0.587 * src[idx + 1] + 0.114 * src[idx + 2])
         hist[tone]++
@@ -621,6 +776,7 @@
             const x = Math.min(x1, x0 + Math.round(sx * stepX))
             const idx = (y * width + x) * 4
             const alpha = src[idx + 3]
+            if (alpha === 0) continue
             const red = src[idx]
             const green = src[idx + 1]
             const blue = src[idx + 2]
@@ -725,6 +881,10 @@
       outline = await buildOutline(src, color, underbase, width, height, params, shouldContinue)
       if (!outline) return null
     }
+
+    const pixelCount = width * height
+    applyAlphaMask(color, src, pixelCount)
+    applyAlphaMask(underbase, src, pixelCount)
 
     return {
       kind: 'halftone',
@@ -977,6 +1137,10 @@
 
     if (!shouldContinue()) return null
     if (onProgress) onProgress(1, 1)
+
+    const pixelCount = width * height
+    applyAlphaMask(color, src, pixelCount)
+    applyAlphaMask(underbase, src, pixelCount)
 
     return {
       kind: 'holes',
@@ -1295,6 +1459,10 @@
       if (!outline) return null
     }
 
+    const pixelCount = width * height
+    applyAlphaMask(color, src, pixelCount)
+    applyAlphaMask(underbase, src, pixelCount)
+
     return {
       kind: 'smart',
       shape: elliptical ? 'ellipse' : 'round',
@@ -1319,6 +1487,7 @@
   }
 
   window.Halftone = {
+    cleanAlphaHalo: cleanAlphaHalo,
     createHalftone: createHalftone,
     createPerforated: createPerforated,
     createSmart: createSmart,

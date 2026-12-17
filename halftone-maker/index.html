@@ -36,6 +36,8 @@
       </label>
       <div class="row">
         <button class="text-button" id="demo" type="button">Usar um exemplo</button>
+        <button class="text-button" id="importSkip" type="button">Importar já com Halftone (só limpar borda)</button>
+        <input id="fileSkip" type="file" accept="image/*" hidden>
       </div>
 
       <div class="presets halftone-only" role="group" aria-label="Predefinições">
@@ -236,6 +238,19 @@
         <p class="hint">Sobe para levar junto os tons parecidos. Desce para tirar só a cor exata.</p>
       </div>
 
+      <div class="field">
+        <div class="field-top">
+          <label for="alphaChoke">Choke (px)</label>
+          <output id="alphaChokeOut" for="alphaChoke">1 px</output>
+        </div>
+        <input id="alphaChoke" type="range" min="0" max="4" step="0.5" value="1">
+        <label class="check-line" for="hardCut">
+          <input id="hardCut" type="checkbox" checked>
+          <span>Corte seco DTF</span>
+        </label>
+        <p class="hint">Remove o halo branco das bordas de PNGs antes de gerar a retícula.</p>
+      </div>
+
       <div id="notices"></div>
 
       <details class="advanced">
@@ -304,9 +319,9 @@
           <button type="button" id="viewWhite" data-view="white" aria-pressed="false" disabled>Base branca</button>
         </div>
         <div class="seg" role="radiogroup" aria-label="Fundo da prévia">
-          <button type="button" data-bg="checker" aria-pressed="true">Xadrez</button>
-          <button type="button" data-bg="#f7f4ee" aria-pressed="false">Clara</button>
-          <button type="button" data-bg="#161616" aria-pressed="false">Escura</button>
+          <button type="button" data-bg="checker" aria-pressed="true">Quadriculado</button>
+          <button type="button" data-bg="#000000" aria-pressed="false">#000000</button>
+          <button type="button" data-bg="#808080" aria-pressed="false">#808080</button>
           <label class="color-chip">
             <input id="shirt" type="color" value="#1d4e89" aria-label="Cor da camiseta">
             <span>Cor</span>
